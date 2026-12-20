@@ -17,7 +17,7 @@ import { fail, log, ready, stats } from "./ipc.ts";
 import type { FrameSink } from "./ipc.ts";
 import { ReadyWatchdog, waitUntilReady } from "./connwatch.ts";
 import { FrameTimer, Pacer } from "./pacing.ts";
-import { type Config, type Frame, FrameType } from "./protocol.ts";
+import { type Config, type Control, type Frame, FrameType } from "./protocol.ts";
 
 const LOGIN_TIMEOUT_MS = 15_000;
 const JOIN_TIMEOUT_MS = 10_000;
@@ -164,6 +164,8 @@ export class DiscordSink implements FrameSink {
 		log("video connection is up");
 
 		this.pacer = new Pacer((frame) => this.send(frame));
+		this.pacer.setAvOffset(config.avOffsetMs ?? 0);
+		if (this.pacer.avOffsetMs) log(`audio delay ${this.pacer.avOffsetMs} ms`);
 
 		// A short drop can recover by itself; only give up if it stays down.
 		this.watchdog = new ReadyWatchdog(
@@ -184,6 +186,7 @@ export class DiscordSink implements FrameSink {
 				...this.sent,
 				queued: this.pacer?.queued ?? 0,
 				lateFrames: this.pacer?.lateFrames ?? 0,
+				avOffsetMs: this.pacer?.avOffsetMs ?? 0,
 				recoveries: this.watchdog?.recoveries ?? 0,
 			});
 		}, STATS_INTERVAL_MS);
@@ -199,6 +202,12 @@ export class DiscordSink implements FrameSink {
 
 	onAudio(frame: Frame): void {
 		this.pacer?.push(frame);
+	}
+
+	onControl(control: Control): void {
+		if (control.avOffsetMs === undefined || !this.pacer) return;
+		this.pacer.setAvOffset(control.avOffsetMs);
+		log(`audio delay now ${this.pacer.avOffsetMs} ms`);
 	}
 
 	async onStop(): Promise<void> {

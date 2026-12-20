@@ -159,7 +159,9 @@ When a window starts, `discord_filter_begin()`:
 
 1. makes the parent source active (`obs_source_inc_active`), so media and similar sources play even when not in the program;
 2. renders it on its own canvas with an `obs_view` and `obs_view_add2()` (canvas = the source's size, OBS frame rate), which gives the video encoder its own `video_t`;
-3. copies the source's audio out of `filter_audio` into a small per-channel buffer, which an `audio_output_open()` input callback drains, giving the audio encoder its own `audio_t`.
+3. connects to OBS's audio clock (`audio_output_connect(obs_get_audio(), 0, …)`); after each tick it copies the source's audio that OBS just rendered for mixing (`obs_source_get_audio_mix()`, first track the source is on) with the tick's timestamp into a small buffer, which an `audio_output_open()` input callback drains by timestamp, giving the audio encoder its own `audio_t`.
+
+**Corrected after 0.2.0 (audio ahead of video):** the first version copied audio in `filter_audio` and stamped it with "now". `filter_audio` sees the source's *own* timestamps, before libobs maps them to its clock, and some sources deliver audio long before it plays (VLC: ~200 ms), so audio ran ahead of video: measured -38 ms with a media file and -190 to -203 ms with VLC Source. Taking the audio OBS rendered for each tick gives the same timing as the program: +1 to +5 ms with VLC (program: +2 ms), -29 ms with a media file (program: -16 ms). Because it is the mixer's audio, the source's Audio Mixer volume and mute apply. Measured with `tests/e2e-headless.c` (`E2E_MEDIA`, `E2E_VLC`, `E2E_PROGRAM_MEDIA`) and a clip with a flash and a beep every second.
 
 The output, helper and pacing are unchanged. The dock releases the encoders before `discord_filter_end()`. `tests/e2e-headless.c` with `E2E_MEDIA=<file>` (and `E2E_MEDIA2=<file>` for a second, simultaneous stream) streams media files through filters and checks size, picture and sound.
 
@@ -168,12 +170,12 @@ The output, helper and pacing are unchanged. The dock releases the encoders befo
 All integers are little-endian. One frame:
 
 ```
-u8   type        1=CONFIG  2=VIDEO  3=AUDIO  4=STOP
+u8   type        1=CONFIG  2=VIDEO  3=AUDIO  4=STOP  5=CONTROL
 u8   flags       bit0 = keyframe
 u16  reserved
 i64  pts_us
 u32  length
-u8[] payload     CONFIG: UTF-8 JSON · VIDEO: Annex-B H.264 AU · AUDIO: one Opus packet
+u8[] payload     CONFIG: UTF-8 JSON · VIDEO: Annex-B H.264 AU · AUDIO: one Opus packet · CONTROL: UTF-8 JSON
 ```
 
 CONFIG JSON:
@@ -182,6 +184,8 @@ CONFIG JSON:
   "video": { "codec": "H264", "width": 1920, "height": 1080, "fps": 60, "bitrateKbps": 6000 },
   "audio": { "codec": "opus", "sampleRate": 48000, "channels": 2 } }
 ```
+
+**Audio delay** (`avOffsetMs`, -5000..5000, negative = audio earlier) is in CONFIG and can change while streaming: the dock's **Apply** calls the output's proc `set_av_offset(int ms)`, which queues a CONTROL frame `{"avOffsetMs": n}`. The helper's pacer adds the delay to video (negative) or audio (positive) send times, so only Discord is affected.
 
 Helper → plugin goes over **stderr, one line per message**: `READY`, `ERROR <msg>`, `LOG <msg>`, `STATS <json>`. The one-shot account commands (`--list`, `--end-stream`, run by the dock, not the output) answer with a single `RESULT <json>` line and exit 0.
 

@@ -36,6 +36,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QMetaObject>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QSlider>
+#include <QSpinBox>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -207,6 +209,17 @@ DiscordDock::DiscordDock(QWidget *parent, obs_source_t *filter) : QWidget(parent
 	connectButton = new QPushButton(T("DiscordGoLive.Connect"), this);
 	refreshButton = new QPushButton(T("DiscordGoLive.Refresh"), this);
 	channelCombo = new QComboBox(this);
+	avSlider = new QSlider(Qt::Horizontal, this);
+	avSpin = new QSpinBox(this);
+	avApply = new QPushButton(this);
+	avSlider->setRange(-MAX_AV_OFFSET_MS, MAX_AV_OFFSET_MS);
+	avSlider->setSingleStep(10);
+	avSlider->setPageStep(100);
+	avSpin->setRange(-MAX_AV_OFFSET_MS, MAX_AV_OFFSET_MS);
+	avSpin->setSingleStep(10);
+	avSpin->setSuffix(" ms");
+	avSlider->setToolTip(T("DiscordGoLive.AvDelayTip"));
+	avSpin->setToolTip(T("DiscordGoLive.AvDelayTip"));
 	encoderCombo = new QComboBox(this);
 	encoderCombo->addItem(T("DiscordGoLive.Encoder.Auto"));
 	encoderCombo->addItem(T("DiscordGoLive.Encoder.Software"));
@@ -245,6 +258,11 @@ DiscordDock::DiscordDock(QWidget *parent, obs_source_t *filter) : QWidget(parent
 	form->addRow(T("DiscordGoLive.VoiceChannel"), channelCombo);
 	form->addRow(T("DiscordGoLive.Quality"), qualityCombo);
 	form->addRow(T("DiscordGoLive.Encoder"), encoderCombo);
+	auto *avRow = new QHBoxLayout();
+	avRow->addWidget(avSlider, 1);
+	avRow->addWidget(avSpin);
+	avRow->addWidget(avApply);
+	form->addRow(T("DiscordGoLive.AvDelay"), avRow);
 
 	auto *warning = new QLabel(T("DiscordGoLive.TosWarning"), this);
 	warning->setWordWrap(true);
@@ -267,6 +285,13 @@ DiscordDock::DiscordDock(QWidget *parent, obs_source_t *filter) : QWidget(parent
 		tokenEdit->setEchoMode(show ? QLineEdit::Normal : QLineEdit::Password);
 	});
 	connect(accountTimer, &QTimer::timeout, this, &DiscordDock::OnAccountTimeout);
+	connect(avSlider, &QSlider::valueChanged, avSpin, &QSpinBox::setValue);
+	connect(avSpin, &QSpinBox::valueChanged, this, [this](int value) {
+		const QSignalBlocker block(avSlider);
+		avSlider->setValue(value);
+		UpdateUi();
+	});
+	connect(avApply, &QPushButton::clicked, this, &DiscordDock::ApplyAvOffset);
 	connect(channelCombo, &QComboBox::currentIndexChanged, this, [this]() {
 		Channel c = SelectedChannel();
 		if (c.valid()) {
@@ -339,6 +364,9 @@ void DiscordDock::LoadSettings()
 		tokenEdit->setText(QString::fromUtf8(tokenFile.readAll()).trimmed());
 	qualityCombo->setCurrentIndex((int)obs_data_get_int(data, S_QUALITY));
 	encoderCombo->setCurrentIndex((int)obs_data_get_int(data, S_ENCODER));
+	appliedAvOffset = (int)obs_data_get_int(data, S_AV_OFFSET);
+	avSpin->setValue(obs_data_has_user_value(data, S_AV_PENDING) ? (int)obs_data_get_int(data, S_AV_PENDING)
+								     : appliedAvOffset);
 
 	obs_data_release(data);
 }
@@ -352,6 +380,8 @@ obs_data_t *DiscordDock::CurrentSettings() const
 		obs_data_set_string(data, S_CHANNEL, QString("%1:%2").arg(savedGuild, savedChannel).toUtf8().constData());
 	obs_data_set_int(data, S_QUALITY, qualityCombo->currentIndex());
 	obs_data_set_int(data, S_ENCODER, encoderCombo->currentIndex());
+	obs_data_set_int(data, S_AV_OFFSET, appliedAvOffset);
+	obs_data_set_int(data, S_AV_PENDING, avSpin->value());
 	return data;
 }
 
@@ -853,6 +883,9 @@ void DiscordDock::UpdateUi()
 	tokenShow->setEnabled(editable);
 	qualityCombo->setEnabled(editable);
 	encoderCombo->setEnabled(editable);
+	/* The audio delay can change any time, even while streaming; Apply only when it differs. */
+	avApply->setText(T("DiscordGoLive.AvApply").arg(appliedAvOffset));
+	avApply->setEnabled(avSpin->value() != appliedAvOffset);
 
 	if (busy || connected) {
 		/* Disconnect is always available, except while this OBS is streaming (stop that first). */
@@ -925,7 +958,8 @@ QString DiscordDock::PropertiesSignature() const
 	QStringList parts{status->text(), connectButton->text(), startStop->text(),
 			  QString::number(connectButton->isEnabled()), QString::number(startStop->isEnabled()),
 			  QString::number(connected), QString::number(account != nullptr),
-			  QString::number(output != nullptr), QString::number(tokenEdit->text().isEmpty())};
+			  QString::number(output != nullptr), QString::number(tokenEdit->text().isEmpty()),
+			  QString::number(appliedAvOffset), QString::number(avApply->isEnabled())};
 	for (int i = 0; i < channelCombo->count(); i++)
 		parts << channelCombo->itemText(i);
 	return parts.join(QChar(0x1f));
@@ -1015,6 +1049,22 @@ obs_properties_t *DiscordDock::BuildProperties()
 		obs_property_list_add_int(p, encoderCombo->itemText(i).toUtf8().constData(), i);
 	obs_property_set_enabled(p, !streaming && !busy);
 
+	/* The pane's slider shows the filter setting; start it at the value in use. */
+	if (obs_source_t *filter = Filter()) {
+		obs_data_t *settings = obs_source_get_settings(filter);
+		if (!obs_data_has_user_value(settings, S_AV_PENDING))
+			obs_data_set_int(settings, S_AV_PENDING, avSpin->value());
+		obs_data_release(settings);
+		obs_source_release(filter);
+	}
+	p = obs_properties_add_int_slider(props, S_AV_PENDING, obs_module_text("DiscordGoLive.AvDelay"),
+					  -MAX_AV_OFFSET_MS, MAX_AV_OFFSET_MS, 10);
+	obs_property_int_set_suffix(p, " ms");
+	obs_property_set_long_description(p, obs_module_text("DiscordGoLive.AvDelayTip"));
+	p = obs_properties_add_button2(props, "apply_av", avApply->text().toUtf8().constData(),
+				       PropsButton<&DiscordDock::ApplyAvOffset>, this);
+	obs_property_set_enabled(p, avApply->isEnabled());
+
 	p = obs_properties_add_button2(props, "start", startStop->text().toUtf8().constData(),
 				       PropsButton<&DiscordDock::OnStartStopClicked>, this);
 	obs_property_set_enabled(p, startStop->isEnabled());
@@ -1024,6 +1074,24 @@ obs_properties_t *DiscordDock::BuildProperties()
 				T("DiscordGoLive.Version").arg(PLUGIN_VERSION, PLUGIN_BUILD_NUMBER).toUtf8().constData(),
 				OBS_TEXT_INFO);
 	return props;
+}
+
+/*
+ * Makes the audio delay in the box the one in use. Saved for the next stream;
+ * while streaming, it is sent to the helper right away. Only Discord sees it:
+ * the helper delays what it sends, the source and OBS's outputs are untouched.
+ */
+void DiscordDock::ApplyAvOffset()
+{
+	appliedAvOffset = avSpin->value();
+	SaveSettings();
+	if (output) {
+		calldata_t cd = {};
+		calldata_set_int(&cd, "ms", appliedAvOffset);
+		proc_handler_call(obs_output_get_proc_handler(output), "set_av_offset", &cd);
+		calldata_free(&cd);
+	}
+	UpdateUi();
 }
 
 /* Connect (taking a newly typed token out of the settings) or Disconnect. */
@@ -1072,6 +1140,12 @@ void DiscordDock::ApplyFilterSettings()
 		const QSignalBlocker blockQ(qualityCombo), blockE(encoderCombo);
 		qualityCombo->setCurrentIndex((int)obs_data_get_int(settings, S_QUALITY));
 		encoderCombo->setCurrentIndex((int)obs_data_get_int(settings, S_ENCODER));
+	}
+	if (obs_data_has_user_value(settings, S_AV_PENDING)) {
+		const QSignalBlocker block(avSpin);
+		avSpin->setValue((int)obs_data_get_int(settings, S_AV_PENDING));
+		const QSignalBlocker blockSlider(avSlider);
+		avSlider->setValue(avSpin->value());
 	}
 
 	obs_data_release(settings);

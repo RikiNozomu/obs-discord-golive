@@ -17,8 +17,10 @@ the Free Software Foundation; either version 2 of the License, or
  *
  *   - an obs_view that renders the filter's parent source on a canvas of the
  *     source's size, with its own video_t for the encoder;
- *   - an audio_t whose input is the source's own audio, copied out of
- *     filter_audio into a small per-channel buffer.
+ *   - an audio_t carrying the source's own audio. On every tick of OBS's
+ *     audio clock the source's audio for that tick, as OBS rendered it for
+ *     mixing (obs_source_get_audio_mix), is copied with the tick's timestamp
+ *     into a small buffer that our audio output drains.
  *
  * So only that source's picture and sound go to Discord, whatever the
  * current scene shows and whatever else is in the audio mix.
@@ -28,6 +30,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <media-io/audio-io.h>
 #include <util/deque.h>
 #include <util/platform.h>
+#include <util/util_uint64.h>
 #include <util/threading.h>
 
 #include "discord-filter.h"
@@ -36,21 +39,43 @@ the Free Software Foundation; either version 2 of the License, or
 /* How long to wait for a source that was not showing to report its size. */
 #define SIZE_WAIT_MS 2000
 
-/* Source audio kept waiting for the audio output; more is dropped (oldest first). */
-#define MAX_BUFFERED_FRAMES (AUDIO_OUTPUT_FRAMES * 4)
+/*
+ * Audio is handed from OBS's audio thread (main_audio_tick) to our audio output's
+ * thread through a small buffer. Both tick every AUDIO_OUTPUT_FRAMES samples
+ * but not in step, so output starts only once this much is buffered.
+ */
+#define PREFILL_FRAMES (AUDIO_OUTPUT_FRAMES * 2)
+/* More than this waiting means our output thread stalled: drop the oldest. */
+#define MAX_BUFFERED_FRAMES (AUDIO_OUTPUT_FRAMES * 48)
+/* A source that sends no audio at all gets silence after this many output blocks (~0.5 s). */
+#define SILENT_START_BLOCKS 24
 
 struct discord_filter {
 	obs_source_t *self;
 
 	pthread_mutex_t mutex;
-	bool capturing; /* guarded by mutex: filter_audio copies audio */
+	bool capturing; /* guarded by mutex: main_audio_tick copies audio */
 	size_t channels;
+	uint32_t sample_rate;
 	struct deque audio_buf[MAX_AUDIO_CHANNELS];
+
+	/*
+	 * Timestamps (OBS clock, ns) keep audio in sync with video: the encoder
+	 * lines the first audio up with the first video frame by them. They come
+	 * from OBS's audio clock, so they are exactly what OBS itself uses when
+	 * the source is in the program (filter_audio only sees the source's own
+	 * timestamps, which for e.g. VLC run ~200 ms ahead of playback).
+	 */
+	uint64_t front_ts; /* timestamp of the oldest buffered sample */
+	uint64_t next_ts;  /* timestamp of the next sample the output sends */
+	bool started;
+	int idle_blocks;
 
 	/* Only touched from the UI thread (begin/end/destroy). */
 	obs_source_t *active_parent; /* parent we made active, with a reference */
 	obs_view_t *view;
 	video_t *video;
+	bool tapping; /* connected to OBS's audio clock */
 	audio_t *audio;
 };
 
@@ -78,11 +103,50 @@ static void clear_audio(struct discord_filter *df)
 {
 	for (size_t i = 0; i < MAX_AUDIO_CHANNELS; i++)
 		deque_free(&df->audio_buf[i]);
+	df->front_ts = df->next_ts = 0;
+	df->started = false;
+	df->idle_blocks = 0;
 }
+
+static inline size_t buffered_frames(const struct discord_filter *df)
+{
+	return df->audio_buf[0].size / sizeof(float);
+}
+
+static inline uint64_t frames_to_ns(const struct discord_filter *df, size_t frames)
+{
+	return util_mul_div64(frames, 1000000000ULL, df->sample_rate);
+}
+
+/* Signed difference a - b in frames, rounded. */
+static inline int64_t ns_diff_frames(const struct discord_filter *df, uint64_t a, uint64_t b)
+{
+	double ns = (double)(int64_t)(a - b);
+	double frames = ns * df->sample_rate / 1000000000.0;
+	return (int64_t)(frames < 0 ? frames - 0.5 : frames + 0.5);
+}
+
+static inline uint64_t ts_diff(uint64_t a, uint64_t b)
+{
+	return a < b ? b - a : a - b;
+}
+
+static void drop_front(struct discord_filter *df, size_t frames)
+{
+	for (size_t ch = 0; ch < df->channels; ch++)
+		deque_pop_front(&df->audio_buf[ch], NULL, frames * sizeof(float));
+	df->front_ts += frames_to_ns(df, frames);
+}
+
+static void main_audio_tick(void *param, size_t mix_idx, struct audio_data *data);
 
 static void stop_capture(struct discord_filter *df)
 {
 	/* Order matters: nothing may pull audio or render after its owner is gone. */
+	if (df->tapping) {
+		audio_output_disconnect(obs_get_audio(), 0, main_audio_tick, df);
+		df->tapping = false;
+	}
 	if (df->audio) {
 		audio_output_close(df->audio);
 		df->audio = NULL;
@@ -135,28 +199,84 @@ static void discord_filter_video_render(void *data, gs_effect_t *effect)
 	obs_source_skip_video_filter(df->self);
 }
 
-/* OBS audio thread: copy the source's audio for our audio output, pass it on unchanged. */
+/* The filter leaves the source's audio untouched. */
 static struct obs_audio_data *discord_filter_audio(void *data, struct obs_audio_data *audio)
 {
-	struct discord_filter *df = data;
-
-	pthread_mutex_lock(&df->mutex);
-	if (df->capturing) {
-		for (size_t ch = 0; ch < df->channels; ch++) {
-			if (!audio->data[ch])
-				continue;
-			struct deque *buf = &df->audio_buf[ch];
-			deque_push_back(buf, audio->data[ch], audio->frames * sizeof(float));
-			while (buf->size > MAX_BUFFERED_FRAMES * sizeof(float))
-				deque_pop_front(buf, NULL, AUDIO_OUTPUT_FRAMES * sizeof(float));
-		}
-	}
-	pthread_mutex_unlock(&df->mutex);
-
+	UNUSED_PARAMETER(data);
 	return audio;
 }
 
-/* Our audio output's thread: hand over one block of the source's audio, or silence. */
+/*
+ * OBS audio thread, after each tick: take the source's audio that OBS just
+ * rendered for this tick (the same data it mixes into the program when the
+ * source is in it), stamped with the tick's time. The audio has the source's
+ * volume and mute from the Audio Mixer applied, like in OBS's own output.
+ */
+static void main_audio_tick(void *param, size_t mix_idx, struct audio_data *data)
+{
+	struct discord_filter *df = param;
+	UNUSED_PARAMETER(mix_idx);
+
+	obs_source_t *parent = obs_filter_get_parent(df->self);
+	if (!parent || !data->frames)
+		return;
+
+	/* OBS used the source's audio for exactly this window: it advanced the
+	 * source's audio clock to the window's end. Otherwise the buffer is stale. */
+	uint64_t end = data->timestamp + frames_to_ns(df, data->frames);
+	if (ts_diff(obs_source_get_audio_timestamp(parent), end) > 1000000)
+		return; /* nothing new (silent or paused source): the output fills silence */
+
+	/* The source renders only the tracks it is assigned to; use its first one. */
+	uint32_t mixers = obs_source_get_audio_mixers(parent);
+	size_t track = 0;
+	while (track < MAX_AUDIO_MIXES && !(mixers & (1u << track)))
+		track++;
+	if (track == MAX_AUDIO_MIXES)
+		return;
+
+	struct obs_source_audio_mix mix;
+	obs_source_get_audio_mix(parent, &mix);
+	if (!mix.output[track].data[0])
+		return;
+
+	pthread_mutex_lock(&df->mutex);
+	if (df->capturing) {
+		size_t have = buffered_frames(df);
+
+		/* A jump in time starts a fresh run of audio. */
+		if (have) {
+			uint64_t expected = df->front_ts + frames_to_ns(df, have);
+			int64_t off = ns_diff_frames(df, data->timestamp, expected);
+			if (off > 2 || off < -2) {
+				for (size_t ch = 0; ch < df->channels; ch++)
+					deque_free(&df->audio_buf[ch]);
+				have = 0;
+			}
+		}
+		if (!have)
+			df->front_ts = data->timestamp;
+
+		size_t bytes = data->frames * sizeof(float);
+		for (size_t ch = 0; ch < df->channels; ch++) {
+			if (mix.output[track].data[ch])
+				deque_push_back(&df->audio_buf[ch], mix.output[track].data[ch], bytes);
+			else
+				deque_push_back_zero(&df->audio_buf[ch], bytes);
+		}
+
+		have = buffered_frames(df);
+		if (have > MAX_BUFFERED_FRAMES)
+			drop_front(df, have - PREFILL_FRAMES);
+	}
+	pthread_mutex_unlock(&df->mutex);
+}
+
+/*
+ * Our audio output's thread: send the next block of the source's audio, placed
+ * by timestamp. Audio older than the block is dropped and gaps are silence,
+ * so a late or missing chunk costs a short gap, never lasting A/V offset.
+ */
 static bool audio_input(void *param, uint64_t start_ts, uint64_t end_ts, uint64_t *new_ts, uint32_t active_mixers,
 			struct audio_output_data *mixes)
 {
@@ -164,19 +284,52 @@ static bool audio_input(void *param, uint64_t start_ts, uint64_t end_ts, uint64_
 	UNUSED_PARAMETER(end_ts);
 	UNUSED_PARAMETER(active_mixers);
 
-	const size_t bytes = AUDIO_OUTPUT_FRAMES * sizeof(float);
-
 	pthread_mutex_lock(&df->mutex);
-	/* Mix buffers start zeroed, so skipping a channel leaves silence. */
-	if (df->audio_buf[0].size >= bytes) {
-		for (size_t ch = 0; ch < df->channels; ch++) {
-			if (df->audio_buf[ch].size >= bytes)
-				deque_pop_front(&df->audio_buf[ch], mixes[0].data[ch], bytes);
-		}
-	}
-	pthread_mutex_unlock(&df->mutex);
 
-	*new_ts = start_ts;
+	if (!df->started) {
+		if (buffered_frames(df) >= PREFILL_FRAMES) {
+			df->next_ts = df->front_ts;
+		} else if (++df->idle_blocks > SILENT_START_BLOCKS) {
+			/* No audio from this source: send silence so the stream can start. */
+			df->next_ts = start_ts;
+		} else {
+			pthread_mutex_unlock(&df->mutex);
+			return false; /* nothing sent; the encoder waits */
+		}
+		df->started = true;
+	}
+
+	/* Mix buffers start zeroed: whatever is not filled below stays silent. */
+	size_t out = 0;
+	while (out < AUDIO_OUTPUT_FRAMES) {
+		size_t have = buffered_frames(df);
+		if (!have)
+			break;
+
+		uint64_t want_ts = df->next_ts + frames_to_ns(df, out);
+		int64_t ahead = ns_diff_frames(df, df->front_ts, want_ts);
+		if (ahead < 0) {
+			/* Older than what we send now (it came too late): drop it. */
+			drop_front(df, (size_t)-ahead < have ? (size_t)-ahead : have);
+			continue;
+		}
+		if (ahead > 0) {
+			/* Starts later: silence until then. */
+			if ((size_t)ahead >= AUDIO_OUTPUT_FRAMES - out)
+				break;
+			out += (size_t)ahead;
+		}
+
+		size_t n = AUDIO_OUTPUT_FRAMES - out < have ? AUDIO_OUTPUT_FRAMES - out : have;
+		for (size_t ch = 0; ch < df->channels; ch++)
+			deque_pop_front(&df->audio_buf[ch], mixes[0].data[ch] + out, n * sizeof(float));
+		df->front_ts += frames_to_ns(df, n);
+		out += n;
+	}
+
+	*new_ts = df->next_ts;
+	df->next_ts += frames_to_ns(df, AUDIO_OUTPUT_FRAMES);
+	pthread_mutex_unlock(&df->mutex);
 	return true;
 }
 
@@ -238,7 +391,9 @@ const char *discord_filter_begin(obs_source_t *filter, video_t **video, audio_t 
 	}
 
 	pthread_mutex_lock(&df->mutex);
+	clear_audio(df);
 	df->channels = get_audio_channels(oai.speakers);
+	df->sample_rate = oai.samples_per_sec;
 	df->capturing = true;
 	pthread_mutex_unlock(&df->mutex);
 
@@ -255,6 +410,13 @@ const char *discord_filter_begin(obs_source_t *filter, video_t **video, audio_t 
 		stop_capture(df);
 		return "DiscordGoLive.Error.FilterSource";
 	}
+
+	/* Raw float planar, like the source's own audio buffers. */
+	if (!audio_output_connect(obs_get_audio(), 0, NULL, main_audio_tick, df)) {
+		stop_capture(df);
+		return "DiscordGoLive.Error.FilterSource";
+	}
+	df->tapping = true;
 
 	obs_log(LOG_INFO, "streaming source '%s' on its own (%ux%u)", obs_source_get_name(parent), w, h);
 	*video = df->video;

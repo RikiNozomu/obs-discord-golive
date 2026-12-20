@@ -34,6 +34,9 @@ the Free Software Foundation; either version 2 of the License, or
 
 #define S_CHANNEL "channel" /* filter pane: "<guild id>:<channel id>" */
 #define S_TOKEN "token"     /* filter pane only, until Connect moves it to the token file */
+#define S_AV_OFFSET "av_offset"          /* audio delay in use, ms; negative = audio earlier */
+#define S_AV_PENDING "av_offset_pending" /* filter pane slider, until Apply */
+#define MAX_AV_OFFSET_MS 5000
 #define S_QUALITY "quality"
 #define S_ENCODER "encoder" /* 0 = automatic (hardware if available), 1 = x264 */
 

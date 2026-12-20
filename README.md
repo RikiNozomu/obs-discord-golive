@@ -102,6 +102,17 @@ The plugin never upscales: if OBS outputs 720p, choosing 1080p still streams 720
 
 **Video encoder:** **Automatic** uses the hardware encoder when there is one and falls back to x264 by itself if it fails to start. Choose **Software (x264)** if you want to force x264.
 
+### Audio delay
+
+If sound and picture are out of step on Discord, move **Audio delay** (in the dock and in each filter), then press **Apply**:
+
+- **Negative** (down to -5000 ms): audio plays earlier; the picture waits.
+- **Positive** (up to +5000 ms): audio plays later; the sound waits.
+
+It works while streaming, and only changes what Discord gets: your source, your Twitch/YouTube stream and recordings stay as they are. **Apply** is greyed out until the value differs from the one in use, which it shows ("Apply (now 0 ms)"), so nothing changes by accident.
+
+A single-source stream uses the source's audio as it sounds in OBS's **Audio Mixer**: if you mute the source or turn it down there, it is muted or quieter on Discord too.
+
 ## Troubleshooting
 
 | Message or symptom | What to do |

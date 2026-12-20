@@ -41,6 +41,7 @@ enum frame_type {
 	FRAME_VIDEO = 2,
 	FRAME_AUDIO = 3,
 	FRAME_STOP = 4,
+	FRAME_CONTROL = 5, /* JSON, e.g. {"avOffsetMs": -200}: settings changed while streaming */
 };
 
 #define FRAME_FLAG_KEYFRAME 0x01
@@ -70,6 +71,7 @@ struct discord_output {
 
 	/* Copied from the service settings at start. */
 	char *token_file;
+	long av_offset_ms; /* audio delay for Discord only, see set_av_offset */
 	char *guild_id;
 	char *channel_id;
 	char *helper_argv[MAX_HELPER_ARGS + 1];
@@ -353,6 +355,7 @@ static char *build_config_json(struct discord_output *dout)
 	obs_data_set_string(cfg, "tokenFile", dout->token_file);
 	obs_data_set_string(cfg, "guildId", dout->guild_id);
 	obs_data_set_string(cfg, "channelId", dout->channel_id);
+	obs_data_set_int(cfg, "avOffsetMs", os_atomic_load_long(&dout->av_offset_ms));
 	obs_data_set_obj(cfg, "video", video);
 	obs_data_set_obj(cfg, "audio", audio);
 
@@ -509,12 +512,37 @@ static void join_worker(struct discord_output *dout)
 
 /* -------------------------------------------------------- obs callbacks */
 
+/*
+ * Proc "set_av_offset(int ms)": change the audio delay while streaming. The
+ * helper applies it when it sends to Discord, so OBS's own output, other
+ * outputs and the source are not affected. Negative = audio earlier.
+ */
+static void set_av_offset_proc(void *data, calldata_t *cd)
+{
+	struct discord_output *dout = data;
+	long ms = (long)calldata_int(cd, "ms");
+	if (ms < -MAX_AV_OFFSET_MS)
+		ms = -MAX_AV_OFFSET_MS;
+	if (ms > MAX_AV_OFFSET_MS)
+		ms = MAX_AV_OFFSET_MS;
+	os_atomic_set_long(&dout->av_offset_ms, ms);
+
+	/* Running: tell the helper now (it reads frames in order, after CONFIG). */
+	if (os_atomic_load_bool(&dout->active)) {
+		char json[64];
+		snprintf(json, sizeof(json), "{\"avOffsetMs\":%ld}", ms);
+		queue_push(dout, frame_create(FRAME_CONTROL, 0, 0, NULL, 0, (const uint8_t *)json, strlen(json)));
+	}
+	obs_log(LOG_INFO, "audio delay for Discord set to %ld ms", ms);
+}
+
 static void *discord_output_create(obs_data_t *settings, obs_output_t *output)
 {
 	UNUSED_PARAMETER(settings);
 
 	struct discord_output *dout = bzalloc(sizeof(*dout));
 	dout->output = output;
+	proc_handler_add(obs_output_get_proc_handler(output), "void set_av_offset(int ms)", set_av_offset_proc, dout);
 
 	pthread_mutex_init_value(&dout->queue_mutex);
 	pthread_mutex_init_value(&dout->error_mutex);
@@ -667,6 +695,7 @@ static bool discord_output_start(void *data)
 
 	dout->token_file = bstrdup(token_file);
 	dout->guild_id = bstrdup(obs_data_get_string(settings, S_GUILD_ID));
+	os_atomic_set_long(&dout->av_offset_ms, (long)obs_data_get_int(settings, S_AV_OFFSET));
 	dout->channel_id = bstrdup(obs_data_get_string(settings, S_CHANNEL_ID));
 
 	const char *helper_error = token_ok ? resolve_helper(dout, obs_data_get_string(settings, S_HELPER_PATH),

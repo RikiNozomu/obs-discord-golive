@@ -10,7 +10,7 @@
  *   RESULT <json>         answer of a one-shot command (--list, --end-stream)
  */
 
-import { type Config, FrameParser, type Frame, FrameType, parseConfig } from "./protocol.ts";
+import { type Config, FrameParser, type Frame, FrameType, parseConfig, type Control, parseControl } from "./protocol.ts";
 
 /** Discord bot/user tokens. Never let one reach a log. See GUIDELINE.md §6. */
 const TOKEN_PATTERN = /[\w-]{24,}\.[\w-]{6}\.[\w-]{27,}/g;
@@ -50,6 +50,8 @@ export interface FrameSink {
 	onConfig(config: Config): Promise<void> | void;
 	onVideo(frame: Frame): void;
 	onAudio(frame: Frame): void;
+	/** A setting changed while streaming (CONTROL frame). */
+	onControl?(control: Control): void;
 	/** STOP frame or clean EOF. */
 	onStop(): Promise<void> | void;
 }
@@ -87,6 +89,9 @@ export async function run(sink: FrameSink): Promise<void> {
 			case FrameType.STOP:
 				stopped = true;
 				await sink.onStop();
+				break;
+			case FrameType.CONTROL:
+				sink.onControl?.(parseControl(frame.payload));
 				break;
 			case FrameType.CONFIG:
 				fail("received a second CONFIG frame");

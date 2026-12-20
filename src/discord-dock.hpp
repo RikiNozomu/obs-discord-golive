@@ -17,6 +17,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QWidget>
 
 class QCheckBox;
+class QSlider;
+class QSpinBox;
 class QCloseEvent;
 class QComboBox;
 class QLabel;
@@ -84,6 +86,7 @@ private:
 	obs_source_t *Filter() const;
 	void PropsConnect();
 	void PropsRefresh();
+	void ApplyAvOffset();
 	void RequestPropertiesRefresh();
 	QString PropertiesSignature() const;
 	bool StartStream(bool allowHardware);
@@ -110,6 +113,10 @@ private:
 	QComboBox *channelCombo;
 	QComboBox *qualityCombo;
 	QComboBox *encoderCombo;
+	QSlider *avSlider;
+	QSpinBox *avSpin;
+	QPushButton *avApply;
+	int appliedAvOffset = 0; /* audio delay in use, ms (negative = audio earlier) */
 	QPushButton *startStop;
 	QLabel *status;
 

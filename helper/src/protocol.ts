@@ -4,12 +4,13 @@
  * The plugin writes length-prefixed binary frames to the helper's stdin.
  * See GUIDELINE.md §4. All integers are little-endian.
  *
- *   u8   type        1=CONFIG 2=VIDEO 3=AUDIO 4=STOP
+ *   u8   type        1=CONFIG 2=VIDEO 3=AUDIO 4=STOP 5=CONTROL
  *   u8   flags       bit0 = keyframe
  *   u16  reserved
  *   i64  pts_us      presentation timestamp in microseconds
  *   u32  length      payload byte count
  *   u8[] payload     CONFIG: UTF-8 JSON | VIDEO: Annex-B H.264 AU | AUDIO: one Opus packet
+ *                    | CONTROL: UTF-8 JSON, a setting changed while streaming
  */
 
 export const PROTOCOL_VERSION = 1;
@@ -23,6 +24,7 @@ export const FrameType = {
 	VIDEO: 2,
 	AUDIO: 3,
 	STOP: 4,
+	CONTROL: 5,
 } as const;
 
 export type FrameTypeValue = (typeof FrameType)[keyof typeof FrameType];
@@ -53,6 +55,8 @@ export interface AudioConfig {
 export interface Config {
 	v: number;
 	tokenFile: string;
+	/** Audio delay for Discord, ms: negative = audio earlier, positive = later. */
+	avOffsetMs?: number;
 	guildId: string;
 	channelId: string;
 	video: VideoConfig;
@@ -149,4 +153,18 @@ export function parseConfig(payload: Buffer): Config {
 		throw new ProtocolError(`unsupported protocol version ${config?.v}, expected ${PROTOCOL_VERSION}`);
 	}
 	return config;
+}
+
+/** Settings the plugin changes while streaming (CONTROL frame). */
+export interface Control {
+	avOffsetMs?: number;
+}
+
+export function parseControl(payload: Buffer): Control {
+	try {
+		const parsed = JSON.parse(payload.toString("utf8"));
+		return typeof parsed === "object" && parsed !== null ? (parsed as Control) : {};
+	} catch (err) {
+		throw new ProtocolError(`CONTROL is not valid JSON: ${(err as Error).message}`);
+	}
 }

@@ -15,7 +15,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { once } from "node:events";
 
-import { type Config, type Frame, isKeyframe } from "./protocol.ts";
+import { type Config, type Control, type Frame, isKeyframe } from "./protocol.ts";
 import type { FrameSink } from "./ipc.ts";
 import { log, ready, stats } from "./ipc.ts";
 import { OggOpusWriter } from "./ogg.ts";
@@ -73,6 +73,14 @@ export class MockSink implements FrameSink {
 
 	constructor(outDir: string) {
 		this.outDir = outDir;
+	}
+
+	/** CONTROL frames received while streaming, for the report. */
+	private controls: Control[] = [];
+
+	onControl(control: Control): void {
+		this.controls.push(control);
+		log(`control ${JSON.stringify(control)}`);
 	}
 
 	onConfig(config: Config): void {
@@ -167,6 +175,7 @@ export class MockSink implements FrameSink {
 
 		return {
 			config: { ...this.config, tokenFile: "<path withheld>" },
+			controls: this.controls,
 			video: {
 				...this.video,
 				keyframes: this.keyframes,

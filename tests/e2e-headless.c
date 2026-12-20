@@ -19,6 +19,9 @@
  *   E2E_DIV                 encoder frame rate divisor
  *   E2E_MEDIA=<file>        stream only this media file through the "Discord Go
  *                           Live" filter (the program output stays a blue colour)
+ *   E2E_PROGRAM_MEDIA=<file> use this media file as the program output instead of the colour
+ *   E2E_AV_OFFSET=<ms>      audio delay at start; E2E_AV_OFFSET_LIVE=<ms> changes it halfway
+ *   E2E_VLC=1               open E2E_MEDIA / E2E_MEDIA2 with a VLC Video source (file or URL)
  *   E2E_MEDIA2=<file>       also stream a second file through its own filter at the
  *                           same time; its dump goes to <mock-dir>-2
  *
@@ -108,9 +111,23 @@ static bool start_stream(struct stream *st, const char *media, const char *token
 	if (media) {
 		/* The plugin already registered the filter type; only its functions are compiled in here. */
 		obs_data_t *ms = obs_data_create();
-		obs_data_set_string(ms, "local_file", media);
-		obs_data_set_bool(ms, "looping", true);
-		st->media = obs_source_create("ffmpeg_source", media, ms, NULL);
+		if (getenv("E2E_VLC")) { /* VLC Video source with a one-item playlist (file or URL) */
+			obs_data_array_t *list = obs_data_array_create();
+			obs_data_t *item = obs_data_create();
+			obs_data_set_string(item, "value", media);
+			obs_data_array_push_back(list, item);
+			obs_data_release(item);
+			obs_data_set_array(ms, "playlist", list);
+			obs_data_array_release(list);
+			obs_data_set_bool(ms, "loop", true);
+			st->media = obs_source_create("vlc_source", media, ms, NULL);
+		} else {
+			obs_data_set_string(ms, "local_file", media);
+			obs_data_set_bool(ms, "is_local_file", strstr(media, "://") == NULL);
+			obs_data_set_string(ms, "input", media);
+			obs_data_set_bool(ms, "looping", true);
+			st->media = obs_source_create("ffmpeg_source", media, ms, NULL);
+		}
 		obs_data_release(ms);
 		st->filter = obs_source_create(DISCORD_FILTER_ID, "discord", NULL, NULL);
 		obs_source_filter_add(st->media, st->filter);
@@ -127,6 +144,7 @@ static bool start_stream(struct stream *st, const char *media, const char *token
 	obs_data_set_string(s, "channel_id", "987654321098765432");
 	obs_data_set_string(s, "token_file", token);
 	obs_data_set_string(s, "mock_dir", mock);
+	obs_data_set_int(s, "av_offset", env_int("E2E_AV_OFFSET", 0));
 	st->svc = obs_service_create_private("discord_golive_service", "svc", s);
 	obs_data_release(s);
 
@@ -223,7 +241,8 @@ int main(int argc, char **argv)
 		return 12;
 
 	if (!load(PLUGIN("obs-x264")) || !load(PLUGIN("obs-ffmpeg")) || !load(PLUGIN("image-source")) ||
-	    !load(PLUGIN("mac-videotoolbox")) || !load(plugin, pdata))
+	    !load(PLUGIN("mac-videotoolbox")) || (getenv("E2E_VLC") && !load(PLUGIN("vlc-video"))) ||
+	    !load(plugin, pdata))
 		return 13;
 
 	if (!strcmp(venc_id, "list")) {
@@ -243,6 +262,26 @@ int main(int argc, char **argv)
 	obs_data_set_int(cs, "height", ovi.base_height);
 	obs_source_t *src = obs_source_create("color_source_v3", "color", cs, NULL);
 	obs_data_release(cs);
+	if (getenv("E2E_PROGRAM_MEDIA")) { /* baseline: a media file as the program instead */
+		obs_source_release(src);
+		obs_data_t *ms = obs_data_create();
+		if (getenv("E2E_VLC")) {
+			obs_data_array_t *list = obs_data_array_create();
+			obs_data_t *item = obs_data_create();
+			obs_data_set_string(item, "value", getenv("E2E_PROGRAM_MEDIA"));
+			obs_data_array_push_back(list, item);
+			obs_data_release(item);
+			obs_data_set_array(ms, "playlist", list);
+			obs_data_array_release(list);
+			obs_data_set_bool(ms, "loop", true);
+			src = obs_source_create("vlc_source", "program media", ms, NULL);
+		} else {
+			obs_data_set_string(ms, "local_file", getenv("E2E_PROGRAM_MEDIA"));
+			obs_data_set_bool(ms, "looping", true);
+			src = obs_source_create("ffmpeg_source", "program media", ms, NULL);
+		}
+		obs_data_release(ms);
+	}
 	obs_set_output_source(0, src);
 
 	/*
@@ -263,7 +302,18 @@ int main(int argc, char **argv)
 		count++;
 	}
 
-	os_sleep_ms(seconds * 1000);
+	if (getenv("E2E_AV_OFFSET_LIVE")) { /* change the audio delay halfway, like Apply while streaming */
+		os_sleep_ms(seconds * 500);
+		for (int i = 0; i < count; i++) {
+			calldata_t cd = {0};
+			calldata_set_int(&cd, "ms", env_int("E2E_AV_OFFSET_LIVE", 0));
+			proc_handler_call(obs_output_get_proc_handler(streams[i].out), "set_av_offset", &cd);
+			calldata_free(&cd);
+		}
+		os_sleep_ms(seconds * 500);
+	} else {
+		os_sleep_ms(seconds * 1000);
+	}
 
 	for (int i = 0; i < count; i++)
 		stop_stream(&streams[i], i);

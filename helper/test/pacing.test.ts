@@ -237,3 +237,44 @@ test("ReadyWatchdog tolerates short drops and reports a long one once", async ()
 	clock.advance(10_000);
 	assert.equal(lost.length, 1, "reported only once");
 });
+
+test("audio delay: negative holds video back, positive holds audio back", () => {
+	const { clock, sent, pacer } = setup(80);
+	pacer.setAvOffset(-300); // audio 300 ms earlier: video waits
+	pushAt(clock, pacer, audio(0));
+	pushAt(clock, pacer, video(0));
+	clock.advance(1000);
+	const a = sent.find((s) => s.type === FrameType.AUDIO);
+	const v = sent.find((s) => s.type === FrameType.VIDEO);
+	assert.equal(a?.at, 80);
+	assert.equal(v?.at, 380);
+
+	const second = setup(80);
+	second.pacer.setAvOffset(250); // audio 250 ms later
+	pushAt(second.clock, second.pacer, audio(0));
+	pushAt(second.clock, second.pacer, video(0));
+	second.clock.advance(1000);
+	assert.equal(second.sent.find((s) => s.type === FrameType.VIDEO)?.at, 80);
+	assert.equal(second.sent.find((s) => s.type === FrameType.AUDIO)?.at, 330);
+});
+
+test("audio delay can change while streaming and is clamped to ±5000 ms", () => {
+	const { clock, sent, pacer } = setup(80);
+	for (let pts = 0; pts < 1000; pts += 20) pushAt(clock, pacer, audio(pts));
+	clock.advance(100);
+	pacer.setAvOffset(500); // from now on audio waits 500 ms more
+	const before = sent.length;
+	for (let pts = 1000; pts < 1400; pts += 20) pushAt(clock, pacer, audio(pts));
+	// Now at ~1380 ms; the first new frame is due at 1000 + 500 + 80 = 1580 ms.
+	assert.equal(sent.length, before, "audio pauses while the new delay fills up");
+	clock.advance(1580 - clock.t - 1);
+	assert.equal(sent.length, before);
+	clock.advance(600);
+	const last = sent.at(-1);
+	assert.ok(last && last.at - last.ptsMs >= 579 && last.at - last.ptsMs <= 581);
+
+	pacer.setAvOffset(-99999);
+	assert.equal(pacer.avOffsetMs, -5000);
+	pacer.setAvOffset(99999);
+	assert.equal(pacer.avOffsetMs, 5000);
+});

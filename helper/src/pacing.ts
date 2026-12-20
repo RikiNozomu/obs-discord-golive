@@ -22,7 +22,10 @@
  * once the old, smaller lags have left the window.
  */
 
-import type { Frame } from "./protocol.ts";
+import { type Frame, FrameType } from "./protocol.ts";
+
+/** Limit of the audio delay setting, either way. */
+export const MAX_AV_OFFSET_MS = 5000;
 
 export interface Clock {
 	now(): number; // milliseconds
@@ -49,7 +52,8 @@ export const DEFAULT_PACER_OPTIONS: PacerOptions = { bufferMs: 80, windowMs: 300
 const LATE_MS = 100;
 
 export class Pacer {
-	private queue: Frame[] = [];
+	/* Frames waiting, sorted by key = pts + this frame type's extra delay. */
+	private queue: { frame: Frame; key: number }[] = [];
 	private timer: unknown = null;
 	private stopped = false;
 
@@ -57,6 +61,10 @@ export class Pacer {
 	private bucketStart: number | null = null;
 	private bucketMin = Infinity;
 	private previousMin = Infinity;
+
+	/* Audio delay for Discord: holding back video (audio earlier) or audio (audio later). */
+	private videoDelayMs = 0;
+	private audioDelayMs = 0;
 
 	private readonly send: (frame: Frame) => void;
 	private readonly clock: Clock;
@@ -71,17 +79,36 @@ export class Pacer {
 		this.opts = opts;
 	}
 
+	/**
+	 * Audio delay in ms, -MAX_AV_OFFSET_MS..+MAX_AV_OFFSET_MS. Negative: audio
+	 * plays earlier, so video waits that long. Positive: audio waits. Can change
+	 * while streaming; frames already waiting are rescheduled.
+	 */
+	setAvOffset(ms: number): void {
+		const clamped = Math.max(-MAX_AV_OFFSET_MS, Math.min(MAX_AV_OFFSET_MS, Math.round(ms) || 0));
+		this.videoDelayMs = clamped < 0 ? -clamped : 0;
+		this.audioDelayMs = clamped > 0 ? clamped : 0;
+		for (const entry of this.queue) entry.key = this.keyOf(entry.frame);
+		this.queue.sort((a, b) => a.key - b.key);
+		this.schedule();
+	}
+
+	get avOffsetMs(): number {
+		return this.audioDelayMs - this.videoDelayMs;
+	}
+
 	push(frame: Frame): void {
 		if (this.stopped) return;
 
 		const now = this.clock.now();
 		this.observeLag(now - frame.ptsUs / 1000, now);
-		if (this.due(frame.ptsUs) < now - LATE_MS) this.lateFrames++;
+		const key = this.keyOf(frame);
+		if (this.due(key) < now - LATE_MS) this.lateFrames++;
 
-		// Keep the queue in pts order (audio and video interleave).
+		// Keep the queue in key order (audio and video interleave).
 		let i = this.queue.length;
-		while (i > 0 && this.queue[i - 1].ptsUs > frame.ptsUs) i--;
-		this.queue.splice(i, 0, frame);
+		while (i > 0 && this.queue[i - 1].key > key) i--;
+		this.queue.splice(i, 0, { frame, key });
 
 		this.schedule();
 	}
@@ -95,6 +122,11 @@ export class Pacer {
 
 	get queued(): number {
 		return this.queue.length;
+	}
+
+	private keyOf(frame: Frame): number {
+		const extra = frame.type === FrameType.VIDEO ? this.videoDelayMs : this.audioDelayMs;
+		return frame.ptsUs / 1000 + extra;
 	}
 
 	private observeLag(lag: number, now: number): void {
@@ -112,8 +144,8 @@ export class Pacer {
 		return Math.min(this.bucketMin, this.previousMin);
 	}
 
-	private due(ptsUs: number): number {
-		return ptsUs / 1000 + this.minLag() + this.opts.bufferMs;
+	private due(key: number): number {
+		return key + this.minLag() + this.opts.bufferMs;
 	}
 
 	private schedule(): void {
@@ -121,16 +153,16 @@ export class Pacer {
 		this.timer = null;
 		if (this.stopped || this.queue.length === 0) return;
 
-		const wait = Math.max(0, this.due(this.queue[0].ptsUs) - this.clock.now());
+		const wait = Math.max(0, this.due(this.queue[0].key) - this.clock.now());
 		this.timer = this.clock.setTimeout(() => this.tick(), wait);
 	}
 
 	private tick(): void {
 		this.timer = null;
 		const now = this.clock.now();
-		while (this.queue.length > 0 && this.due(this.queue[0].ptsUs) <= now + 1) {
-			const frame = this.queue.shift() as Frame;
-			this.send(frame);
+		while (this.queue.length > 0 && this.due(this.queue[0].key) <= now + 1) {
+			const entry = this.queue.shift() as { frame: Frame; key: number };
+			this.send(entry.frame);
 		}
 		this.schedule();
 	}
