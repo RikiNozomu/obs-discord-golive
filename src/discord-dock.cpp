@@ -168,8 +168,12 @@ static const char *PickVideoEncoder(bool allowHardware)
 static void ApplyEncoderSettings(const char *id, obs_data_t *video, int kbps)
 {
 	if (strstr(id, "videotoolbox")) {
-		/* CBR exists only on Apple Silicon with macOS 13+; capped ABR works on every Mac. */
-		obs_data_set_string(video, "rate_control", "ABR");
+		/*
+		 * ABR overshoots badly on Apple Silicon (13 Mbps for a 6 Mbps target; the cap
+		 * below is not honoured), which viewers on slower links cannot follow. CBR needs
+		 * Apple Silicon and macOS 13; elsewhere OBS falls back to ABR and uses the cap.
+		 */
+		obs_data_set_string(video, "rate_control", "CBR");
 		obs_data_set_bool(video, "limit_bitrate", true);
 		obs_data_set_int(video, "max_bitrate", kbps);
 		obs_data_set_double(video, "max_bitrate_window", 1.0);
@@ -221,7 +225,8 @@ DiscordDock::DiscordDock(QWidget *parent, obs_source_t *filter) : QWidget(parent
 	avSlider->setToolTip(T("DiscordGoLive.AvDelayTip"));
 	avSpin->setToolTip(T("DiscordGoLive.AvDelayTip"));
 	encoderCombo = new QComboBox(this);
-	encoderCombo->addItem(T("DiscordGoLive.Encoder.Auto"));
+	/* Name the encoder Automatic will use, so users can see a hardware one was found. */
+	encoderCombo->addItem(T("DiscordGoLive.Encoder.Auto").arg(obs_encoder_get_display_name(PickVideoEncoder(true))));
 	encoderCombo->addItem(T("DiscordGoLive.Encoder.Software"));
 	qualityCombo = new QComboBox(this);
 	for (const StreamQuality &q : kQualities)

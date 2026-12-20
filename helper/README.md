@@ -38,6 +38,7 @@ Protocol tests run anywhere. The end-to-end tests need `ffmpeg` and `ffprobe` an
 |---|---|
 | `src/protocol.ts` | The wire format, and an incremental parser for frames split across pipe reads. |
 | `src/ipc.ts` | Drives a sink from stdin; `READY`/`ERROR`/`LOG`/`STATS` on stderr, with token redaction. |
+| `src/libfix.ts` | Fixes for the streaming library that upstream has not released: DAVE (davey 0.2), RTX, reconnect after stop. |
 | `src/mock.ts` | The mock sink: dumps and checks. |
 | `src/ogg.ts` | Minimal Ogg Opus muxer, for the audio dump only. |
 | `src/index.ts` | Entry point and argument parsing. |

@@ -15,5 +15,9 @@
     "dependencies": {
         "@dank074/discord-video-stream": "7.0.0",
         "@lng2004/discord.js-selfbot-v13": "3.7.2"
+    },
+    "overrides": {
+        "@snazzah/davey": "0.2.1",
+        "@lng2004/node-datachannel": "0.33.2-20260921"
     }
 }

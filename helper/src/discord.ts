@@ -10,12 +10,13 @@
 
 import { readFile } from "node:fs/promises";
 
-import { Streamer } from "@dank074/discord-video-stream";
+import { BaseMediaConnection, Streamer } from "@dank074/discord-video-stream";
 import { Client } from "@lng2004/discord.js-selfbot-v13";
 
 import { fail, log, ready, stats } from "./ipc.ts";
 import type { FrameSink } from "./ipc.ts";
 import { ReadyWatchdog, waitUntilReady } from "./connwatch.ts";
+import { applyLibraryFixes } from "./libfix.ts";
 import { FrameTimer, Pacer } from "./pacing.ts";
 import { type Config, type Control, type Frame, FrameType } from "./protocol.ts";
 
@@ -37,6 +38,9 @@ interface MediaConn {
 	sendVideoFrame(frame: Buffer, frametimeMs: number): void;
 	sendAudioFrame(frame: Buffer, frametimeMs: number): void;
 	mediaConnection: {
+		/** Truthy while the stream is end-to-end encrypted. */
+		readonly daveReady: unknown;
+		readonly daveSession?: { readonly canEncrypt: boolean };
 		setSpeaking(speaking: boolean): void;
 		setVideoAttributes(enabled: true, attr: { width: number; height: number; fps: number }): void;
 	};
@@ -91,7 +95,7 @@ export class DiscordSink implements FrameSink {
 	private statsTimer?: NodeJS.Timeout;
 	private stopping = false;
 
-	private sent = { video: 0, audio: 0, videoBytes: 0, notReady: 0 };
+	private sent = { video: 0, audio: 0, videoBytes: 0, notReady: 0, noKey: 0 };
 
 	async onConfig(config: Config): Promise<void> {
 		if (config.video.codec !== "H264") fail(`unsupported video codec ${config.video.codec}`);
@@ -104,6 +108,7 @@ export class DiscordSink implements FrameSink {
 			fail(message(err));
 		}
 
+		applyLibraryFixes(BaseMediaConnection, log);
 		const client = new Client();
 		this.client = client;
 		this.streamer = new Streamer(client);
@@ -242,6 +247,13 @@ export class DiscordSink implements FrameSink {
 		if (!conn) return;
 		if (!conn.ready) {
 			this.sent.notReady++;
+			return;
+		}
+		// Between joining an encrypted group and its first transition there is no key
+		// yet; sending now would throw (or go out unencrypted), so drop the frame.
+		const media = conn.mediaConnection;
+		if (media.daveReady && media.daveSession && !media.daveSession.canEncrypt) {
+			this.sent.noKey++;
 			return;
 		}
 

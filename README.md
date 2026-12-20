@@ -100,7 +100,7 @@ Viewers then see only that source, at its own size, and hear only its own audio:
 
 The plugin never upscales: if OBS outputs 720p, choosing 1080p still streams 720p. Audio is always 128 Kbps Opus.
 
-**Video encoder:** **Automatic** uses the hardware encoder when there is one and falls back to x264 by itself if it fails to start. Choose **Software (x264)** if you want to force x264.
+**Video encoder:** **Automatic** names the encoder it will use, for example *Automatic: Apple VT H264 Hardware Encoder*. It uses the hardware encoder when there is one and falls back to x264 by itself if it fails to start. Choose **Software (x264)** if you want to force x264.
 
 ### Audio delay
 
@@ -121,6 +121,7 @@ A single-source stream uses the source's audio as it sounds in OBS's **Audio Mix
 | *The token was rejected; check the account token* | The token is wrong or expired (it changes when you log out or change the password). Copy it again |
 | *This account cannot stream in any voice channel* | The account needs permission to view, connect and stream (Video) in at least one voice channel |
 | Viewers see audio but the video freezes or spins | Choose a lower **Stream quality** (720p, 30 fps), and check your upload speed |
+| Some viewers get a black screen or an endless spinner while others watch fine | Ask them to stop watching and join again. If it keeps happening, search the OBS log for `encryption:` lines and include them when asking for help |
 | *The plugin's helper is missing* | Reinstall the plugin |
 | *The selected source shows no picture right now* | The source has nothing to show (for example the game or window is closed). Open it, then start again |
 | Two streams with the same account | Discord allows one Go Live per account, so the second one ends the first. Use a different account in each filter |

@@ -208,6 +208,16 @@ Library: **`@dank074/discord-video-stream` v7.0.0** (published 2026-09-13, i.e. 
 | **Transport** | WebRTC via `@lng2004/node-datachannel`, not raw UDP/RTP as earlier assumed. |
 | **Requirements** | Node **≥22.4.0**; peer dependency **`@lng2004/discord.js-selfbot-v13` ^3.7.2** (a fork, not the original selfbot client). Native deps: `@snazzah/davey`, `node-datachannel`, `node-av`, `sharp`, `zeromq`. |
 
+**Corrected after 0.2.0 (some viewers could not watch):** three faults, fixed from the helper because upstream has not released them. `helper/package.json` pins the two native libraries with `overrides`, and `helper/src/libfix.ts` patches the library's `BaseMediaConnection` at startup; drop each part when a library release contains it.
+
+| Fault | Fix |
+|---|---|
+| **DAVE:** `@snazzah/davey` 0.1.12 loses the welcome of a viewer who joins while other joins or leaves are pending, and switches keys before Discord executes the transition. That viewer never gets a key. | davey **0.2.1**. Its API differs: after `processCommit`/`processWelcome` and on `DAVE_PREPARE_TRANSITION` call `prepareTransition`; on `DAVE_EXECUTE_TRANSITION` call `executeTransition`; a welcome is checked against the known users plus our own ID. Frames are dropped (`noKey` in STATS) while `canEncrypt` is false. Each change logs `encryption: commit/welcome accepted, N members`. |
+| **RTX:** retransmissions went out as plain copies although an RTX SSRC is announced to Discord. | `@lng2004/node-datachannel` **0.33.2-20260921** (RFC 4588) and `addRtxSSRC(videoSsrc, rtxSsrc)` right after voice `READY`, before the WebRTC connection is created. |
+| **Stop:** after `stop()` the voice websocket was re-opened in a loop, so the helper never exited and the plugin killed it after 3 s. | `start()` does nothing on a closed connection. |
+
+**VideoToolbox bitrate:** the dock asked for ABR with a cap; on Apple Silicon the cap is not honoured (measured 30-second averages up to 13 Mbps for a 6 Mbps target). It now asks for **CBR**; where CBR is unavailable (Intel, macOS < 13) OBS falls back to capped ABR by itself.
+
 > Still unproven: that a real account actually connects and streams. That needs a spare Discord account and a live test (§9 step 5). The protocol work above is confirmed present in code; only the live handshake is untested.
 
 **Pin exact versions** in `package.json` (no `^`) once a live test passes.
