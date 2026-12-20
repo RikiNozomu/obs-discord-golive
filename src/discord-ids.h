@@ -38,7 +38,7 @@ the Free Software Foundation; either version 2 of the License, or
 #define S_AV_PENDING "av_offset_pending" /* filter pane slider, until Apply */
 #define MAX_AV_OFFSET_MS 5000
 #define S_QUALITY "quality"
-#define S_ENCODER "encoder" /* 0 = automatic (hardware if available), 1 = x264 */
+#define S_ENCODER "encoder" /* 0 = same as OBS streaming, 1 = x264, 2 = hardware */
 
 #define DEFAULT_VIDEO_BITRATE 4000
 /*

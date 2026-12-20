@@ -20,6 +20,7 @@ class QCheckBox;
 class QSlider;
 class QSpinBox;
 class QCloseEvent;
+class QEnterEvent;
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -48,6 +49,8 @@ public:
 
 	/* Stops the stream and frees OBS objects. Safe to call twice. */
 	void Shutdown();
+	/* Rewrites the encoder list's labels with the encoders OBS has now. */
+	void RefreshEncoderName();
 
 	/* For a filter: its OBS properties pane, built from this controller's state. */
 	obs_properties_t *BuildProperties();
@@ -70,6 +73,9 @@ private slots:
 	void OnOutputStarted();
 	void OnOutputStopped(int code, const QString &error);
 
+protected:
+	void enterEvent(QEnterEvent *event) override;
+
 private:
 	enum class Job { None, List, EndStream };
 
@@ -89,7 +95,7 @@ private:
 	void ApplyAvOffset();
 	void RequestPropertiesRefresh();
 	QString PropertiesSignature() const;
-	bool StartStream(bool allowHardware);
+	bool StartStream(int encoderChoice);
 	void StopStream();
 	void ReleaseObjects();
 
@@ -144,5 +150,5 @@ private:
 	bool refreshQueued = false;
 	QString lastSignature;
 	QString filterUuid;
-	bool usedHardware = false; /* The last StartStream picked a hardware encoder. */
+	bool usedHardware = false; /* The last StartStream picked an encoder other than x264. */
 };

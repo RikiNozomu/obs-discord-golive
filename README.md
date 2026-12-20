@@ -100,7 +100,7 @@ Viewers then see only that source, at its own size, and hear only its own audio:
 
 The plugin never upscales: if OBS outputs 720p, choosing 1080p still streams 720p. Audio is always 128 Kbps Opus.
 
-**Video encoder:** **Automatic** names the encoder it will use, for example *Automatic: Apple VT H264 Hardware Encoder*. It uses the hardware encoder when there is one and falls back to x264 by itself if it fails to start. Choose **Software (x264)** if you want to force x264.
+**Video encoder:** by default the plugin uses the encoder you chose in OBS under **Settings → Output → Streaming** and names it, for example *Same as OBS streaming: Apple VT H264 Hardware Encoder*. If that encoder does not make H.264 (HEVC, AV1), the hardware encoder is used instead. Choose **Hardware** to force the GPU encoder (Apple VideoToolbox, NVIDIA NVENC) or **Software (x264)** to force x264, whatever OBS is set to. Only the encoder is taken from OBS: bitrate and the other settings still come from **Stream quality**. If the chosen encoder fails to start, the plugin falls back to x264 by itself.
 
 ### Audio delay
 

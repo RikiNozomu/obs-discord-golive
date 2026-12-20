@@ -25,6 +25,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QThread>
 #include <QApplication>
 #include <QComboBox>
+#include <QEnterEvent>
 #include <QFile>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -149,15 +150,46 @@ static bool EncoderRegistered(const char *id)
 	return false;
 }
 
-static const char *PickVideoEncoder(bool allowHardware)
+/* S_ENCODER values (the combo's item order). */
+enum { ENCODER_OBS = 0, ENCODER_SOFTWARE = 1, ENCODER_HARDWARE = 2 };
+
+static const char *HardwareEncoder()
 {
-	if (allowHardware) {
-		for (const char *id : kHardwareEncoders) {
-			if (EncoderRegistered(id))
-				return id;
-		}
+	for (const char *id : kHardwareEncoders) {
+		if (EncoderRegistered(id))
+			return id;
 	}
-	return kSoftwareEncoder;
+	return nullptr;
+}
+
+/*
+ * The encoder chosen in OBS's Settings > Output > Streaming, if it makes
+ * H.264. OBS keeps that encoder alive under a fixed name per output mode.
+ */
+static const char *ObsStreamEncoder()
+{
+	for (const char *name : {"advanced_video_stream", "simple_video_stream"}) {
+		obs_encoder_t *encoder = obs_get_encoder_by_name(name);
+		if (!encoder)
+			continue;
+		const char *id = obs_encoder_get_id(encoder); /* owned by the encoder's module */
+		obs_encoder_release(encoder);
+		const char *codec = obs_get_encoder_codec(id);
+		if (codec && strcmp(codec, "h264") == 0)
+			return id;
+	}
+	return nullptr;
+}
+
+static const char *PickVideoEncoder(int choice)
+{
+	const char *id = nullptr;
+	if (choice == ENCODER_OBS)
+		id = ObsStreamEncoder();
+	/* Following OBS with nothing usable there (HEVC, AV1...) means hardware too. */
+	if (!id && choice != ENCODER_SOFTWARE)
+		id = HardwareEncoder();
+	return id ? id : kSoftwareEncoder;
 }
 
 /*
@@ -187,7 +219,33 @@ static void ApplyEncoderSettings(const char *id, obs_data_t *video, int kbps)
 		obs_data_set_int(video, "bf", 0);
 		obs_data_set_bool(video, "lookahead", false);
 		obs_data_set_string(video, "profile", "main");
+	} else if (strcmp(id, kSoftwareEncoder) != 0) {
+		/* Another encoder picked in OBS (QSV, AMF...): the service set "bf"; QSV calls it "bframes". */
+		obs_data_set_int(video, "bframes", 0);
 	}
+}
+
+/*
+ * Name the encoder Automatic will use, so users can see a hardware one was
+ * found. VideoToolbox registers its encoders only once every module has
+ * loaded, after the dock exists, so this runs again when OBS finished loading
+ * and whenever the mouse enters the dock.
+ */
+void DiscordDock::RefreshEncoderName()
+{
+	encoderCombo->setItemText(ENCODER_OBS, T("DiscordGoLive.Encoder.Obs").arg(obs_encoder_get_display_name(
+						       PickVideoEncoder(ENCODER_OBS))));
+	const char *hardware = HardwareEncoder();
+	encoderCombo->setItemText(ENCODER_HARDWARE,
+				  hardware ? T("DiscordGoLive.Encoder.Hardware").arg(obs_encoder_get_display_name(hardware))
+					   : T("DiscordGoLive.Encoder.HardwareNone"));
+}
+
+/* The streaming encoder may have changed in OBS's settings since the last look. */
+void DiscordDock::enterEvent(QEnterEvent *event)
+{
+	RefreshEncoderName();
+	QWidget::enterEvent(event);
 }
 
 DiscordDock::DiscordDock(QWidget *parent, obs_source_t *filter) : QWidget(parent)
@@ -225,9 +283,10 @@ DiscordDock::DiscordDock(QWidget *parent, obs_source_t *filter) : QWidget(parent
 	avSlider->setToolTip(T("DiscordGoLive.AvDelayTip"));
 	avSpin->setToolTip(T("DiscordGoLive.AvDelayTip"));
 	encoderCombo = new QComboBox(this);
-	/* Name the encoder Automatic will use, so users can see a hardware one was found. */
-	encoderCombo->addItem(T("DiscordGoLive.Encoder.Auto").arg(obs_encoder_get_display_name(PickVideoEncoder(true))));
+	encoderCombo->addItem(QString());
 	encoderCombo->addItem(T("DiscordGoLive.Encoder.Software"));
+	encoderCombo->addItem(QString());
+	RefreshEncoderName();
 	qualityCombo = new QComboBox(this);
 	for (const StreamQuality &q : kQualities)
 		qualityCombo->addItem(T(q.label));
@@ -685,20 +744,19 @@ void DiscordDock::OnStartStopClicked()
 	}
 
 	SaveSettings();
-	bool allowHardware = encoderCombo->currentIndex() == 0;
-	bool started = StartStream(allowHardware);
+	bool started = StartStream(encoderCombo->currentIndex());
 	if (!started && usedHardware) {
 		/* The hardware encoder refused to start (busy, unsupported size...): use x264. */
 		obs_log(LOG_WARNING, "hardware video encoder failed to start, retrying with x264");
 		ReleaseObjects();
-		started = StartStream(false);
+		started = StartStream(ENCODER_SOFTWARE);
 	}
 	if (!started)
 		ReleaseObjects();
 	UpdateUi();
 }
 
-bool DiscordDock::StartStream(bool allowHardware)
+bool DiscordDock::StartStream(int encoderChoice)
 {
 	ReleaseObjects();
 
@@ -750,7 +808,7 @@ bool DiscordDock::StartStream(bool allowHardware)
 	obs_data_set_int(aset, "bitrate", DEFAULT_AUDIO_BITRATE);
 	obs_service_apply_encoder_settings(service, vset, aset);
 
-	const char *encoderId = PickVideoEncoder(allowHardware);
+	const char *encoderId = PickVideoEncoder(encoderChoice);
 	usedHardware = strcmp(encoderId, kSoftwareEncoder) != 0;
 	ApplyEncoderSettings(encoderId, vset, plan.videoKbps);
 	obs_log(LOG_INFO, "video encoder: %s (%s)", obs_encoder_get_display_name(encoderId), encoderId);
@@ -1211,6 +1269,8 @@ extern "C" void discord_filter_settings_changed(obs_source_t *filter)
 
 static void frontend_event(enum obs_frontend_event event, void *)
 {
+	if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING && g_dock)
+		g_dock->RefreshEncoderName();
 	if (event != OBS_FRONTEND_EVENT_EXIT)
 		return;
 	if (g_dock)
