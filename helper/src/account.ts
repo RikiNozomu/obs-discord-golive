@@ -61,9 +61,11 @@ type Client = import("@lng2004/discord.js-selfbot-v13").Client;
 async function connect(tokenFile: string): Promise<Client> {
 	const { Client } = await import("@lng2004/discord.js-selfbot-v13");
 	const { describeClose, readToken, withTimeout } = await import("./discord.ts");
+	const { ignoreChatMessages } = await import("./libfix.ts");
 
 	const token = await readToken(tokenFile);
 	const client = new Client();
+	ignoreChatMessages(client);
 
 	const ready = new Promise<void>((resolve) => client.once("ready", () => resolve()));
 	const closed = new Promise<never>((_, reject) => {

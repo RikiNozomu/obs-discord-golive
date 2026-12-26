@@ -187,3 +187,20 @@ export function applyLibraryFixes(connClass: { prototype: unknown }, log: (msg: 
 		}
 	};
 }
+
+/**
+ * 4. discord.js-selfbot throws while parsing a chat message that holds a
+ *    component type it does not know, inside its gateway handler, so the whole
+ *    helper died and the stream dropped every few seconds in a busy server.
+ *    The helper never reads chat: drop message packets before they are parsed.
+ */
+export function ignoreChatMessages(client: { ws: unknown }): void {
+	const ws = client.ws as { handlePacket(packet?: { t?: string }, shard?: unknown): boolean };
+	if (typeof ws.handlePacket !== "function") {
+		throw new Error("discord.js-selfbot changed (no ws.handlePacket); update helper/src/libfix.ts");
+	}
+	const handle = ws.handlePacket;
+	ws.handlePacket = function (packet, shard) {
+		return packet?.t?.startsWith("MESSAGE_") ? false : handle.call(this, packet, shard);
+	};
+}

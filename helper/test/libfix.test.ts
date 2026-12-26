@@ -4,7 +4,9 @@ import { test } from "node:test";
 import { BaseMediaConnection } from "@dank074/discord-video-stream";
 import Davey from "@snazzah/davey";
 
-import { applyLibraryFixes } from "../src/libfix.ts";
+import { Client } from "@lng2004/discord.js-selfbot-v13";
+
+import { applyLibraryFixes, ignoreChatMessages } from "../src/libfix.ts";
 
 const logs: string[] = [];
 applyLibraryFixes(BaseMediaConnection, (m) => logs.push(m));
@@ -104,4 +106,21 @@ test("the installed davey has the 0.2 API the fixes call", () => {
 	assert.equal(typeof session.prepareTransition, "function");
 	assert.equal(typeof session.executeTransition, "function");
 	assert.equal(session.canEncrypt, false);
+});
+
+test("chat messages never reach the library's parser, other packets do", () => {
+	const client = new Client();
+	// biome-ignore lint/suspicious/noExplicitAny: test access to library internals
+	const ws = client.ws as any;
+	const seen: string[] = [];
+	ws.handlePacket = (packet?: { t?: string }) => {
+		seen.push(packet?.t ?? "drain");
+		return true;
+	};
+	ignoreChatMessages(client);
+	ws.handlePacket({ t: "MESSAGE_UPDATE", d: { components: [{ type: 17, components: [{ type: 99 }] }] } });
+	ws.handlePacket({ t: "VOICE_STATE_UPDATE" });
+	ws.handlePacket();
+	assert.deepEqual(seen, ["VOICE_STATE_UPDATE", "drain"]);
+	client.destroy();
 });

@@ -1,6 +1,6 @@
 {
     "name": "obs-discord-golive-helper",
-    "version": "0.3.1",
+    "version": "0.3.2",
     "private": true,
     "description": "Receives encoded frames from the obs-discord-golive OBS plugin and forwards them to Discord",
     "type": "module",
