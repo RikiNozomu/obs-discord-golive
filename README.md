@@ -17,7 +17,7 @@ The plugin adds a **Discord Go Live** panel to OBS. Log in, pick a voice channel
 - **Stops a stream left running elsewhere:** if the account is already streaming on another device, the dock offers **Stop streaming in …** before you start here.
 - **Stream single sources, with several accounts at once:** add the **Discord Go Live** filter to a source (a game, a window, a webcam). Its settings (right in the Filters window) work just like the dock, with their own account, voice channel and Start button, and streams only that source with only its own sound. Each filtered source can stream at the same time with a different account.
 - **Runs next to your normal stream:** the Discord stream uses its own encoders.
-- **Hardware encoding:** uses the GPU encoder when there is one (Apple VideoToolbox, NVIDIA NVENC), so OBS stays smooth.
+- **Hardware encoding:** uses the GPU encoder when there is one (Apple VideoToolbox, NVIDIA NVENC, AMD AMF), so OBS stays smooth.
 - **Your token stays on your computer:** it is saved in a file only your user account can read, and only sent to Discord. It never appears in OBS logs.
 - **Reconnects** by itself if the connection to Discord drops.
 
@@ -100,7 +100,7 @@ Viewers then see only that source, at its own size, and hear only its own audio:
 
 The plugin never upscales: if OBS outputs 720p, choosing 1080p still streams 720p. Audio is always 128 Kbps Opus.
 
-**Video encoder:** by default the plugin uses the encoder you chose in OBS under **Settings → Output → Streaming** and names it, for example *Same as OBS streaming: Apple VT H264 Hardware Encoder*. If that encoder does not make H.264 (HEVC, AV1), the hardware encoder is used instead. Choose **Hardware** to force the GPU encoder (Apple VideoToolbox, NVIDIA NVENC) or **Software (x264)** to force x264, whatever OBS is set to. Only the encoder is taken from OBS: bitrate and the other settings still come from **Stream quality**. If the chosen encoder fails to start, the plugin falls back to x264 by itself.
+**Video encoder:** by default the plugin uses the encoder you chose in OBS under **Settings → Output → Streaming** and names it, for example *Same as OBS streaming: Apple VT H264 Hardware Encoder*. If that encoder does not make H.264 (HEVC, AV1), the hardware encoder is used instead. Choose **Hardware** to force the GPU encoder (Apple VideoToolbox, NVIDIA NVENC, AMD AMF) or **Software (x264)** to force x264, whatever OBS is set to. Only the encoder is taken from OBS: bitrate and the other settings still come from **Stream quality**. If the chosen encoder fails to start, the plugin falls back to x264 by itself.
 
 ### Audio delay
 
