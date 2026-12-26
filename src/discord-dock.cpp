@@ -136,7 +136,8 @@ static StreamPlan PlanQuality(int index, uint32_t sourceWidth = 0, uint32_t sour
  */
 static const char *const kHardwareEncoders[] = {
 	"com.apple.videotoolbox.videoencoder.ave.avc", /* macOS: Apple VT H264 Hardware Encoder */
-	"obs_nvenc_h264_tex",                          /* NVIDIA NVENC */
+	"obs_nvenc_h264_tex",                          /* NVIDIA NVENC: first, so an attached eGPU wins */
+	"h264_texture_amf",                            /* AMD AMF: the built-in GPU when the eGPU is away */
 };
 static const char *const kSoftwareEncoder = "obs_x264";
 
