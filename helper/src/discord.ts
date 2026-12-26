@@ -16,7 +16,7 @@ import { Client } from "@lng2004/discord.js-selfbot-v13";
 import { fail, log, ready, stats } from "./ipc.ts";
 import type { FrameSink } from "./ipc.ts";
 import { ReadyWatchdog, waitUntilReady } from "./connwatch.ts";
-import { applyLibraryFixes } from "./libfix.ts";
+import { applyLibraryFixes, ignoreChatMessages } from "./libfix.ts";
 import { FrameTimer, Pacer } from "./pacing.ts";
 import { type Config, type Control, type Frame, FrameType } from "./protocol.ts";
 
@@ -110,6 +110,7 @@ export class DiscordSink implements FrameSink {
 
 		applyLibraryFixes(BaseMediaConnection, log);
 		const client = new Client();
+		ignoreChatMessages(client);
 		this.client = client;
 		this.streamer = new Streamer(client);
 

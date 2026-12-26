@@ -38,7 +38,7 @@
     },
     "name": "obs-discord-golive",
     "displayName": "Discord Go Live for OBS",
-    "version": "0.3.1",
+    "version": "0.3.2",
     "author": "obs-discord-golive contributors",
     "website": "https://github.com/",
     "email": ""
